@@ -1,0 +1,99 @@
+name: Check GitHub-hosted runners for x86-64-v4
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Runner sample ${{ matrix.sample }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+
+    strategy:
+      fail-fast: false
+      matrix:
+        sample: [1, 2, 3, 4, 5, 6, 7, 8]
+
+    steps:
+      - name: Show runner and CPU information
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Runner name: ${RUNNER_NAME}"
+          echo "Runner architecture: ${RUNNER_ARCH}"
+          echo "Image OS: ${ImageOS:-unknown}"
+          echo "Image version: ${ImageVersion:-unknown}"
+          uname -a
+          lscpu
+
+      - name: Require x86-64-v4 CPU features
+        id: cpu
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          required=(
+            avx512f
+            avx512bw
+            avx512cd
+            avx512dq
+            avx512vl
+          )
+
+          flags=" $(awk -F: '/^flags[[:space:]]*:/ { print $2; exit }' /proc/cpuinfo) "
+          missing=()
+
+          for flag in "${required[@]}"; do
+            if [[ "$flags" != *" $flag "* ]]; then
+              missing+=("$flag")
+            fi
+          done
+
+          {
+            echo "### Runner sample ${{ matrix.sample }}"
+            echo
+            echo "- CPU: $(lscpu | sed -n 's/^Model name:[[:space:]]*//p')"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if ((${#missing[@]})); then
+            echo "Missing x86-64-v4 features: ${missing[*]}"
+            echo "- Result: ❌ not x86-64-v4" >> "$GITHUB_STEP_SUMMARY"
+            echo "- Missing: \`${missing[*]}\`" >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+
+          echo "All required x86-64-v4 CPU features are present."
+          echo "- Result: ✅ x86-64-v4 CPU features detected" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check glibc hardware capability level
+        shell: bash
+        run: |
+          set -euo pipefail
+          loader=/lib64/ld-linux-x86-64.so.2
+          test -x "$loader"
+          "$loader" --help | tee /tmp/ld-help.txt
+          grep -F 'x86-64-v4 (supported, searched)' /tmp/ld-help.txt
+
+      - name: Run CachyOS x86-64-v4 userland
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull cachyos/cachyos-v4:latest
+          docker run --rm cachyos/cachyos-v4:latest \
+            /usr/bin/bash -lc '
+              set -euo pipefail
+              echo "CachyOS v4 container started successfully."
+              uname -m
+              pacman-conf Architecture
+              /usr/lib/ld-linux-x86-64.so.2 --help \
+                | grep -F "x86-64-v4 (supported, searched)"
+            '
+
+          echo "- CachyOS v4 container: ✅ started successfully" \
+            >> "$GITHUB_STEP_SUMMARY"
